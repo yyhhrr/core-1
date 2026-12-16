@@ -48,6 +48,17 @@ set(SOURCES
 )
 
 add_executable(${EXECUTABLE_NAME} ${SOURCES})
+set(CMANGOS_CLASSIC_SOURCE "" CACHE PATH "Use the CMaNGOS Classic v8 output format for the standalone generator")
+if(CMANGOS_CLASSIC_SOURCE)
+  set(cm_motion "${CMANGOS_CLASSIC_SOURCE}/src/game/MotionGenerators")
+  if(NOT EXISTS "${cm_motion}/MoveMapSharedDefines.h")
+    message(FATAL_ERROR "CMANGOS_CLASSIC_SOURCE must point to the Classic source tree")
+  endif()
+  target_include_directories(${EXECUTABLE_NAME} BEFORE PRIVATE "${cm_motion}")
+  target_compile_definitions(${EXECUTABLE_NAME} PRIVATE CMANGOS_CLASSIC_OUTPUT)
+  set_target_properties(${EXECUTABLE_NAME} PROPERTIES
+    OUTPUT_NAME MoveMapGenClassicV8 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/classic")
+endif()
 mangos_target_flags(${EXECUTABLE_NAME})
 SET_TARGET_PROPERTIES (${EXECUTABLE_NAME} PROPERTIES FOLDER Extractors)
 

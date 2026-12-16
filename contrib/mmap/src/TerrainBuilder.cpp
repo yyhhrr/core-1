@@ -1093,8 +1093,15 @@ namespace MMAP
                 meshData.offMeshConnectionDirs.append(1);          // 1 - both direction, 0 - one sided
                 meshData.offMeshConnectionRads.append(size);       // agent size equivalent
                 // can be used same way as polygon flags
+#ifdef CMANGOS_CLASSIC_OUTPUT
+                // Both shipped connections join walkable surfaces. 0xff would
+                // include steep and magma flags, excluding bots in Classic.
+                meshData.offMeshConnectionsAreas.append(NAV_AREA_GROUND);
+                meshData.offMeshConnectionsFlags.append(NAV_GROUND);
+#else
                 meshData.offMeshConnectionsAreas.append((unsigned char)0xFF);
                 meshData.offMeshConnectionsFlags.append((unsigned short)0xFF);  // all movement masks can make this path
+#endif
             }
 
         }

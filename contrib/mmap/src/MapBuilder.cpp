@@ -459,7 +459,11 @@ namespace MMAP
         navMeshParams.tileHeight = GRID_SIZE;
         rcVcopy(navMeshParams.orig, bmin);
         navMeshParams.maxTiles = maxTiles;
+#ifdef CMANGOS_CLASSIC_OUTPUT
+        navMeshParams.maxPolys = static_cast<int>(1u << DT_POLY_BITS);
+#else
         navMeshParams.maxPolys = 0; // Unused if DT_POLYREF64 set.
+#endif
 
         navMesh = dtAllocNavMesh();
         printf("[Map %03i] Creating navMesh [maxTiles=%i]\n", mapID, maxTiles);
@@ -634,6 +638,12 @@ namespace MMAP
         config.maxEdgeLen = (int)(12 / config.cs);
         config.maxSimplificationError = 1.5f;
         config.minRegionArea = (int)rcSqr(30) / 2;
+#ifdef CMANGOS_CLASSIC_OUTPUT
+        // The small gnome hut lift has fewer than 450 walkable cells after
+        // erosion. Keep the agent radius and only relax island pruning here.
+        if (displayId == 1587)
+            config.minRegionArea = 64;
+#endif
         config.mergeRegionArea = (int)rcSqr(10);
         config.maxVertsPerPoly = 6;
         config.detailSampleDist = config.cs*6.0f; // sampling distance to use when generating the detail mesh
@@ -715,8 +725,13 @@ namespace MMAP
         iv.polyMeshDetail = tile.dmesh;
         for (int i = 0; i < iv.polyMesh->npolys; ++i)
         {
+#ifdef CMANGOS_CLASSIC_OUTPUT
+            iv.polyMesh->areas[i] = NAV_AREA_GROUND;
+            iv.polyMesh->flags[i] = NAV_GROUND;
+#else
             if (iv.polyMesh->areas[i] & RC_WALKABLE_AREA)
                 iv.polyMesh->flags[i] = iv.polyMesh->areas[i];
+#endif
         }
 
         // Will be deleted by IntermediateValues

@@ -1,4 +1,5 @@
 #include "TileWorker.h"
+#include <numeric>
 #include "MapBuilder.h"
 #include "Maps/GridMapDefines.h"
 #include "DetourNavMeshQuery.h"
@@ -54,6 +55,45 @@ static void filterRemoveUselessAreas(rcHeightfield& filter)
                 }
 }
 
+#ifdef CMANGOS_CLASSIC_OUTPUT
+// Classic queries the swimming surface. Keep shallow wading and hazardous
+// liquids distinct. Never lift a floor through a ceiling or into a bridge.
+static bool applyClassicWater(rcContext* ctx, rcHeightfield const& liquid, rcHeightfield& solid,
+                              int shallow, int height, int bedDepth)
+{
+    for (int i = 0; i < solid.width * solid.height; ++i)
+        for (auto* water = liquid.spans[i]; water; water = water->next)
+        {
+            auto* floor = solid.spans[i];
+            if (!floor || floor->smax > water->smin) continue;
+            while (floor->next && floor->next->smax <= water->smin)
+                floor = floor->next;
+            if (floor->next && int(floor->next->smin) < int(water->smax) + height)
+                continue;
+            if (water->smin - floor->smax < shallow && water->area == AREA_WATER)
+            {
+                if (floor->area == AREA_GROUND) floor->area = AREA_WATER_TRANSITION;
+                continue;
+            }
+            // Underwater points outside Classic's far search bound need a
+            // second layer. Avoid splitting surface and bed in shallow bays.
+            if (bedDepth > 0 && water->area == AREA_WATER && floor->area != RC_NULL_AREA &&
+                int(water->smin) - int(floor->smax) > bedDepth)
+            {
+                floor->area = AREA_WATER;
+                if (!rcAddSpan(ctx, solid, i % solid.width, i / solid.width,
+                               water->smin, water->smax, AREA_WATER, 0))
+                    return false;
+            }
+            else
+            {
+                floor->area = water->area;
+                floor->smax = water->smax;
+            }
+        }
+    return true;
+}
+#else
 static void filterWalkableLowHeightSpansWith(rcHeightfield& filter, rcHeightfield& out, int min, int max)
 {
     const int w = out.width;
@@ -93,6 +133,8 @@ static void filterWalkableLowHeightSpansWith(rcHeightfield& filter, rcHeightfiel
         }
     }
 }
+
+#endif
 
 static bool IsModelArea(int area)
 {
@@ -494,7 +536,7 @@ namespace MMAP
         config.height = config.tileSize + config.borderSize * 2;
 
         int inWaterGround = config.walkableHeight / 2; // AREA_WATER_TRANSITION up to half agent height (~0.75yd), deeper becomes AREA_WATER (non-swimmers stop here)
-        int stepForGroundInheriteWater = (int)ceilf(30.0f / config.ch);
+
 
         // allocate subregions : tiles
         Tile* tiles = new Tile[TILES_PER_MAP * TILES_PER_MAP];
@@ -504,6 +546,115 @@ namespace MMAP
         memcpy(&tileCfg, &config, sizeof(rcConfig));
         tileCfg.width = config.tileSize + config.borderSize * 2;
         tileCfg.height = config.tileSize + config.borderSize * 2;
+
+        /// 3. Mark all triangles with correct flags:
+        // Can't use rcMarkWalkableTriangles. We need something really more specific.
+        // The trick is that we use different MaxClimb angle depending if:
+        // - We are on a terrain
+        // - We are on a model (WMO...)
+        // - Also we want to remove under-terrain triangles
+        std::vector<unsigned char> areas(tTriCount, AREA_NONE);
+        float norm[3];
+
+        // allow modifying walkable slopes using config.json
+        const float walkableSlopeAngleTerrain = config.walkableSlopeAngle;
+        // Custom parameter (not part of rcConfig)
+        const float walkableSlopeAngleVMaps = jsonTileConfig["walkableSlopeAngleVMaps"].get<float>();
+        // Player slope angle is fix (client side controlled)
+        const float playerClimbLimit = cosf(52.0f / 180.0f * RC_PI);
+        const float maxClimbLimitTerrain = cosf(walkableSlopeAngleTerrain / 180.0f * RC_PI);
+        const float maxClimbLimitVmaps = cosf(walkableSlopeAngleVMaps / 180.0f * RC_PI);
+
+        for (int i = 0; i < tTriCount; ++i)
+        {
+            const int* tri = &tTris[i * 3];
+            calcTriNormal(&tVerts[tri[0] * 3], &tVerts[tri[1] * 3], &tVerts[tri[2] * 3], norm);
+            bool terrain = meshData.IsTerrainTriangle(i);
+            // 3.1 Check if the face is walkable: different angle for different type of triangle
+            // NPCs, charges, ... can climb up to the HardLimit
+            // blinks, randomPosGenerator ... can climb up to playerClimbLimit
+            // With playerClimbLimit < HardLimit
+            float climbHardLimit = terrain ? maxClimbLimitTerrain : maxClimbLimitVmaps;
+            if (norm[1] > playerClimbLimit)
+                areas[i] = AREA_GROUND;
+            else if (norm[1] > climbHardLimit)
+                areas[i] = AREA_STEEP_SLOPE;
+            if (!terrain)
+            {
+                switch (areas[i])
+                {
+                case AREA_GROUND:
+                    areas[i] = AREA_GROUND_MODEL;
+                    break;
+                case AREA_STEEP_SLOPE:
+                    areas[i] = AREA_STEEP_SLOPE_MODEL;
+                    break;
+                }
+            }
+            // Now we remove underterrain triangles (actually set flags to 0)
+            // This prevents selecting wrong poly for a player in the server later.
+            if (!terrain && areas[i] && !quick)
+            {
+                // Get triangle corners (as usual, yzx positions)
+                // (actually we push these corners towards the center a bit to prevent collision with border models etc...)
+                float verts[9];
+                for (int c = 0; c < 3; ++c) // Corner
+                    for (int v = 0; v < 3; ++v) // Coordinate
+                        verts[3 * c + v] = (5 * tVerts[tri[c] * 3 + v] + tVerts[tri[(c + 1) % 3] * 3 + v] + tVerts[tri[(c + 2) % 3] * 3 + v]) / 7;
+                // A triangle is undermap if all corners are undermap
+
+                if (m_terrainBuilder->IsUnderMap(&verts[0]) && m_terrainBuilder->IsUnderMap(&verts[3]) && m_terrainBuilder->IsUnderMap(&verts[6]))
+                {
+                    areas[i] = AREA_NONE;
+                    continue;
+                }
+            }
+        }
+
+        // Classify and sort once per map tile, not 625 times. Preserve the order
+        // used by SortAndRasterizeTriangles within each padded Recast sub-tile.
+        std::vector<int> order(tTriCount);
+        std::iota(order.begin(), order.end(), 0);
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            return tVerts[3*tTris[3*a]+1] > tVerts[3*tTris[3*b]+1];
+        });
+        struct Batch { std::vector<int> tris; std::vector<unsigned char> areas; };
+        std::vector<Batch> batches(TILES_PER_MAP * TILES_PER_MAP);
+        const float width = config.tileSize * config.cs;
+        const float padding = config.borderSize * config.cs + 0.01f;
+        int mergeHeight = 0;
+#ifdef CMANGOS_CLASSIC_OUTPUT
+        // Recast merges overlapping spans by max(area). Give a near-level
+        // walkable tread precedence over a steep riser only during rasterization.
+        constexpr unsigned char ground = AREA_SLIME + 1, model = AREA_SLIME + 2;
+        mergeHeight = int(0.3f / config.ch);
+#endif
+        for (int i : order)
+        {
+            auto tri = tTris + 3*i;
+            float lo[3], hi[3];
+            rcVcopy(lo, tVerts + 3*tri[0]);
+            rcVcopy(hi, lo);
+            for (int k = 1; k < 3; ++k)
+            {
+                rcVmin(lo, tVerts + 3*tri[k]);
+                rcVmax(hi, tVerts + 3*tri[k]);
+            }
+            auto first = [&](int d) { return rcMax(0, int(floorf((lo[d]-config.bmin[d]-padding)/width))); };
+            auto last = [&](int d) { return rcMin(int(TILES_PER_MAP)-1, int(floorf((hi[d]-config.bmin[d]+padding)/width))); };
+            unsigned char area = areas[i];
+#ifdef CMANGOS_CLASSIC_OUTPUT
+            if (area == AREA_GROUND) area = ground;
+            if (area == AREA_GROUND_MODEL) area = model;
+#endif
+            for (int y = first(2); y <= last(2); ++y)
+                for (int x = first(0); x <= last(0); ++x)
+                {
+                    auto& batch = batches[x + y*TILES_PER_MAP];
+                    batch.tris.insert(batch.tris.end(), tri, tri+3);
+                    batch.areas.push_back(area);
+                }
+        }
 
         // build all tiles
         for (int y = 0; y < TILES_PER_MAP; ++y)
@@ -543,73 +694,15 @@ namespace MMAP
                 }
                 rcRasterizeTriangles(m_rcContext, lVerts, lVertCount, lTris, lTriAreas, lTriCount, *liquidsTile.solid, 0);
 
-                /// 3. Mark all triangles with correct flags:
-                // Can't use rcMarkWalkableTriangles. We need something really more specific.
-                // The trick is that we use different MaxClimb angle depending if:
-                // - We are on a terrain
-                // - We are on a model (WMO...)
-                // - Also we want to remove under-terrain triangles
-                unsigned char* areas = new unsigned char[tTriCount];
-                memset(areas, AREA_NONE, tTriCount * sizeof(unsigned char));
-                float norm[3];
-
-                // allow modifying walkable slopes using config.json
-                const float walkableSlopeAngleTerrain = config.walkableSlopeAngle;
-                // Custom parameter (not part of rcConfig)
-                const float walkableSlopeAngleVMaps = jsonTileConfig["walkableSlopeAngleVMaps"].get<float>();
-                // Player slope angle is fix (client side controlled)
-                const float playerClimbLimit = cosf(52.0f / 180.0f * RC_PI);
-                const float maxClimbLimitTerrain = cosf(walkableSlopeAngleTerrain / 180.0f * RC_PI);
-                const float maxClimbLimitVmaps = cosf(walkableSlopeAngleVMaps / 180.0f * RC_PI);
-
-                for (int i = 0; i < tTriCount; ++i)
-                {
-                    const int* tri = &tTris[i * 3];
-                    calcTriNormal(&tVerts[tri[0] * 3], &tVerts[tri[1] * 3], &tVerts[tri[2] * 3], norm);
-                    bool terrain = meshData.IsTerrainTriangle(i);
-                    // 3.1 Check if the face is walkable: different angle for different type of triangle
-                    // NPCs, charges, ... can climb up to the HardLimit
-                    // blinks, randomPosGenerator ... can climb up to playerClimbLimit
-                    // With playerClimbLimit < HardLimit
-                    float climbHardLimit = terrain ? maxClimbLimitTerrain : maxClimbLimitVmaps;
-                    if (norm[1] > playerClimbLimit)
-                        areas[i] = AREA_GROUND;
-                    else if (norm[1] > climbHardLimit)
-                        areas[i] = AREA_STEEP_SLOPE;
-                    if (!terrain)
-                    {
-                        switch (areas[i])
-                        {
-                        case AREA_GROUND:
-                            areas[i] = AREA_GROUND_MODEL;
-                            break;
-                        case AREA_STEEP_SLOPE:
-                            areas[i] = AREA_STEEP_SLOPE_MODEL;
-                            break;
-                        }
-                    }
-                    // Now we remove underterrain triangles (actually set flags to 0)
-                    // This prevents selecting wrong poly for a player in the server later.
-                    if (!terrain && areas[i] && !quick)
-                    {
-                        // Get triangle corners (as usual, yzx positions)
-                        // (actually we push these corners towards the center a bit to prevent collision with border models etc...)
-                        float verts[9];
-                        for (int c = 0; c < 3; ++c) // Corner
-                            for (int v = 0; v < 3; ++v) // Coordinate
-                                verts[3 * c + v] = (5 * tVerts[tri[c] * 3 + v] + tVerts[tri[(c + 1) % 3] * 3 + v] + tVerts[tri[(c + 2) % 3] * 3 + v]) / 7;
-                        // A triangle is undermap if all corners are undermap
-
-                        if (m_terrainBuilder->IsUnderMap(&verts[0]) && m_terrainBuilder->IsUnderMap(&verts[3]) && m_terrainBuilder->IsUnderMap(&verts[6]))
-                        {
-                            areas[i] = AREA_NONE;
-                            continue;
-                        }
-                    }
-                }
-                /// 4. Every triangle is correctly marked now, we can rasterize everything
-                SortAndRasterizeTriangles(m_rcContext, tVerts, tVertCount, tTris, areas, tTriCount, *tile.solid, 0);
-                delete[] areas;
+                auto const& part = batches[x + y * TILES_PER_MAP];
+                rcRasterizeTriangles(m_rcContext, tVerts, tVertCount, part.tris.data(), part.areas.data(),
+                                     int(part.areas.size()), *tile.solid, mergeHeight);
+#ifdef CMANGOS_CLASSIC_OUTPUT
+                for (int k = 0; k < tile.solid->width * tile.solid->height; ++k)
+                    for (auto* span = tile.solid->spans[k]; span; span = span->next)
+                        if (span->area == ground || span->area == model)
+                            span->area = span->area == ground ? AREA_GROUND : AREA_GROUND_MODEL;
+#endif
 
                 /// 5. Don't walk over too high Obstacles.
                 // We can pass higher terrain obstacles, or model obstacles.
@@ -632,7 +725,16 @@ namespace MMAP
                 // When water is not deep, we have a transition area (AREA_WATER_TRANSITION)
                 // Both ground and water creatures can be there.
                 // Otherwise, the terrain in deeper waters is considered as actual swim/water terrain.
-                filterWalkableLowHeightSpansWith(*liquidsTile.solid, *tile.solid, inWaterGround, stepForGroundInheriteWater);
+#ifdef CMANGOS_CLASSIC_OUTPUT
+                if (!applyClassicWater(m_rcContext, *liquidsTile.solid, *tile.solid, inWaterGround,
+                                       tileCfg.walkableHeight, continent ? int(10.f / tileCfg.ch) : 0))
+                {
+                    m_mapBuilder->m_anyError.store(true);
+                    continue;
+                }
+#else
+                filterWalkableLowHeightSpansWith(*liquidsTile.solid, *tile.solid, inWaterGround, int(ceilf(30.0f / config.ch)));
+#endif
 
                 /// 8. Now let's move on with the last and more generic steps of navmesh generation.
                 // compact heightfield spans
@@ -752,6 +854,46 @@ namespace MMAP
 
         // set polygons as walkable
         // TODO: special flags for DYNAMIC polygons, ie surfaces that can be turned on and off
+#ifdef CMANGOS_CLASSIC_OUTPUT
+        // Keep VMaNGOS areas through rasterization and mesh simplification. Detour
+        // serializes both fields, and Classic filters on flags but prices by area.
+        for (int i = 0; i < iv.polyMesh->npolys; ++i)
+        {
+            auto& area = iv.polyMesh->areas[i];
+            auto& flags = iv.polyMesh->flags[i];
+            switch (area)
+            {
+                case AREA_GROUND:
+                case AREA_GROUND_MODEL:
+                    area = NAV_AREA_GROUND;
+                    flags = NAV_GROUND;
+                    break;
+                case AREA_STEEP_SLOPE:
+                case AREA_STEEP_SLOPE_MODEL:
+                    area = NAV_AREA_GROUND_STEEP;
+                    flags = NAV_GROUND_STEEP;
+                    break;
+                case AREA_WATER_TRANSITION:
+                    // Shallow enough to wade. Allow swimmers without charging the deep-water cost.
+                    area = NAV_AREA_GROUND;
+                    flags = NAV_GROUND | NAV_WATER;
+                    break;
+                case AREA_WATER:
+                    area = NAV_AREA_WATER;
+                    flags = NAV_WATER;
+                    break;
+                case AREA_MAGMA:
+                case AREA_SLIME:
+                    area = NAV_AREA_MAGMA_SLIME;
+                    flags = NAV_MAGMA_SLIME;
+                    break;
+                default:
+                    printf("%s Unhandled VMaNGOS area %u\n", tileString, unsigned(area));
+                    m_mapBuilder->m_anyError.store(true);
+                    return;
+            }
+        }
+#else
         for (int i = 0; i < iv.polyMesh->npolys; ++i)
             if (iv.polyMesh->areas[i] != RC_NULL_AREA)
             {
@@ -784,6 +926,7 @@ namespace MMAP
                 }
             }
 
+#endif
         // setup mesh parameters
         dtNavMeshCreateParams params;
         memset(&params, 0, sizeof(params));

@@ -22,7 +22,15 @@
 #include <set>
 
 #include "MMapCommon.h"
+#ifdef CMANGOS_CLASSIC_OUTPUT
+#include <MoveMapSharedDefines.h>
+static_assert(MMAP_VERSION == 8 && DT_NAVMESH_VERSION == 7 && sizeof(MmapTileHeader) == 20,
+              "Unsupported Classic mmap format");
+static_assert(sizeof(dtPolyRef) == 8 && sizeof(dtLink) == 16 && sizeof(dtPoly) == 32 &&
+              sizeof(dtMeshHeader) == 100 && sizeof(dtNavMeshParams) == 28, "Unexpected Detour layout");
+#else
 #include "../../../src/game/Maps/MoveMapSharedDefines.h"
+#endif
 
 #include "WorldModel.h"
 #include "VMapManager2.h"

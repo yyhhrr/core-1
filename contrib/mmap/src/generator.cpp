@@ -238,7 +238,13 @@ int main(int argc, char** argv)
     int tileX = -1, tileY = -1;
     bool skipLiquid = false;
     bool skipContinents = false;
+#ifdef CMANGOS_CLASSIC_OUTPUT
+    // Preserve the full set of map IDs shipped with the Classic data set.
+    bool skipJunkMaps = false;
+    printf("CMaNGOS Classic mmap v%d / Detour v%d\n", MMAP_VERSION, DT_NAVMESH_VERSION);
+#else
     bool skipJunkMaps = true;
+#endif
     bool skipBattlegrounds = false;
     bool debug = false;
     bool silent = false;
