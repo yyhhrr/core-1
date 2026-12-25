@@ -462,7 +462,6 @@ class Unit : public SpellCaster
         float GetTotalAttackPowerValue(WeaponAttackType attType) const;
         float GetWeaponDamageRange(WeaponAttackType attType, WeaponDamageRange damageRange, uint8 index = 0) const;
         SpellSchools GetWeaponDamageSchool(WeaponAttackType attType, uint8 index = 0) const { return m_weaponDamage[attType][index].school; }
-        SpellSchoolMask GetWeaponDamageSchoolMask(WeaponAttackType attType) const;
         void SetBaseWeaponDamage(WeaponAttackType attType, WeaponDamageRange damageRange, float value, uint8 index = 0) { m_weaponDamage[attType][index].damage[damageRange] = value; }
         void SetWeaponDamageSchool(WeaponAttackType attType, SpellSchools school, uint8 index = 0) { m_weaponDamage[attType][index].school = school; }
         uint8 GetWeaponDamageCount(WeaponAttackType attType) const { return m_weaponDamageCount[attType]; }
@@ -1345,9 +1344,14 @@ class Unit : public SpellCaster
         void PushPendingMovementChange(PlayerMovementPendingChange newChange);
         bool HasPendingMovementChange() const { return !m_pendingMovementChanges.empty(); }
         bool HasPendingMovementChange(MovementChangeType changeType) const;
+        bool IsRootedAfterPendingChanges() const;
         void ResolvePendingMovementChanges(bool sendToClient, bool includingTeleport);
         void ResolvePendingMovementChange(PlayerMovementPendingChange& change, bool sendToClient);
+#if SUPPORTED_CLIENT_BUILD > CLIENT_BUILD_1_4_2
         bool FindPendingMovementFlagChange(uint32 movementCounter, bool applyReceived, MovementChangeType changeTypeReceived);
+#else
+        bool FindPendingMovementFlagChange(bool& applyReceived, MovementChangeType changeTypeReceived);
+#endif
         bool FindPendingMovementRootChange(uint32 movementCounter, bool applyReceived);
         bool FindPendingMovementTeleportChange(uint32 movementCounter);
         bool FindPendingMovementKnockbackChange(MovementInfo& movementInfo, uint32 movementCounter);
@@ -1411,6 +1415,7 @@ class Unit : public SpellCaster
         bool IsStopped() const { return !(HasUnitState(UNIT_STATE_MOVING)); }
         void StopMoving(bool force = false);
         void DisableSpline();
+        void MarkForMovementUpdate();
 
         // Caster movement
         float GetMinChaseDistance() const { return m_casterChaseDistance; }
