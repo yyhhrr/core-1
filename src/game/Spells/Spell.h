@@ -30,7 +30,7 @@
 #include "Object.h"
 #include "Player.h"
 #include "SpellCastTargetsInfo.h"
-#include "Packets/Spell.h"
+#include "Packets/SpellPackets.h"
 #include <vector>
 #include <memory>
 
@@ -291,7 +291,7 @@ class Spell
         bool CanAutoCast(Unit* target);
         PetTameFailureReason CheckTamingSpell(Player* caster, bool gm);
 
-        static void SendCastResult(Player const* caster, SpellEntry const* spellInfo, SpellCastResult result);
+        static void SendCastResult(Player const* caster, SpellEntry const* spellInfo, SpellCastResult result, Item const* pCastItem = nullptr);
         void SendCastResult(SpellCastResult result);
         void SendSpellStart();
         void SendSpellGo();

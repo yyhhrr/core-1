@@ -1717,6 +1717,9 @@ bool Player::ToggleAFK()
 
     bool state = IsAFK();
 
+    if (MasterPlayer* masterPlr = GetSession()->GetMasterPlayer())
+        masterPlr->SetChatTag(GetChatTag());
+
     // afk player not allowed in battleground
     if (state && InBattleGround())
         LeaveBattleground();
@@ -1730,6 +1733,9 @@ bool Player::ToggleDND()
 
     if (GetGroup())
         SetGroupUpdateFlag(GROUP_UPDATE_FLAG_STATUS);
+
+    if (MasterPlayer* masterPlr = GetSession()->GetMasterPlayer())
+        masterPlr->SetChatTag(GetChatTag());
 
     return HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_DND);
 }
@@ -2425,7 +2431,7 @@ Creature* Player::FindNearestInteractableNpcWithFlag(uint32 npcFlags) const
     MaNGOS::NearestInteractableNpcWithFlag u_check(this, npcFlags);
     MaNGOS::CreatureLastSearcher<MaNGOS::NearestInteractableNpcWithFlag> searcher(pCreature, u_check);
 
-    Cell::VisitGridObjects(this, searcher, INTERACTION_DISTANCE);
+    Cell::VisitGridObjects(this, searcher, TALK_DISTANCE);
 
     return pCreature;
 }
@@ -2495,7 +2501,7 @@ bool Player::CanInteractWithNPC(Creature const* pCreature, uint32 npcFlagMask) c
         return false;
 
     // not too far
-    if (!pCreature->IsWithinDistInMap(this, INTERACTION_DISTANCE))
+    if (!pCreature->IsWithinDistInMap(this, TALK_DISTANCE, true, SizeFactor::None))
         return false;
 
     return true;
@@ -4930,9 +4936,10 @@ uint32 Player::DurabilityRepair(uint16 pos, bool cost, float discountMod)
             }
 
             uint32 dmultiplier = dcost->multiplier[ItemSubClassToDurabilityMultiplierId(ditemProto->Class, ditemProto->SubClass)];
-            uint32 costs = uint32(LostDurability * dmultiplier * dQualitymodEntry->quality_mod);
+            uint32 costs = uint32(LostDurability * dmultiplier * dQualitymodEntry->quality_mod + 0.5f);
 
-            costs = uint32(costs * discountMod + 0.5f);
+            // client rounds a half to the even number after the discount
+            costs = uint32(std::lrint(costs * discountMod));
 
             if (costs == 0)                                 //fix for ITEM_QUALITY_ARTIFACT
                 costs = 1;
@@ -5962,7 +5969,7 @@ bool Player::SetPosition(float x, float y, float z, float orientation, bool tele
                     SetGroupUpdateFlag(GROUP_UPDATE_FLAG_POSITION);
 
                 if (Player* pTrader = GetTrader())
-                    if (!IsWithinDistInMap(pTrader, INTERACTION_DISTANCE))
+                    if (!IsWithinDistInMap(pTrader, TRADE_DISTANCE, true, SizeFactor::None))
                         TradeCancel(true, TRADE_STATUS_TRADE_CANCELED);   // will close both side trade windows
 
                 if (uint32 const timerMax = sWorld.getConfig(CONFIG_UINT32_RELOCATION_VMAP_CHECK_TIMER))
@@ -14013,8 +14020,9 @@ void Player::ItemRemovedQuestCheck(uint32 entry, uint32 count)
                 uint32 curItemCount = q_status.m_itemcount[j];
 
                 // With non-quest items, you can have more than the required by the quest.
+                // The bank counts as in AdjustQuestReqItemCount, moving items between bank and bags changes no counter.
                 if (curItemCount >= reqItemCount)
-                    curItemCount = GetItemCount(entry, false);
+                    curItemCount = GetItemCount(entry, true);
 
                 uint16 newItemCount = (count > curItemCount) ? 0 : curItemCount - count;
                 newItemCount = std::min<uint16>(newItemCount, reqItemCount);
@@ -17986,7 +17994,7 @@ bool Player::ActivateTaxiPathTo(std::vector<uint32> const& nodes, Creature const
                 (node->x - GetPositionX()) * (node->x - GetPositionX()) +
                 (node->y - GetPositionY()) * (node->y - GetPositionY()) +
                 (node->z - GetPositionZ()) * (node->z - GetPositionZ()) >
-                (2 * INTERACTION_DISTANCE) * (2 * INTERACTION_DISTANCE) * (2 * INTERACTION_DISTANCE))
+                (2 * TALK_DISTANCE) * (2 * TALK_DISTANCE) * (2 * TALK_DISTANCE))
         {
             auto packet = std::make_unique<WorldPackets::Taxi::ActivateTaxiReply>();
             packet->replyCode = ERR_TAXITOOFARAWAY;
@@ -19546,7 +19554,8 @@ BattleGroundBracketId Player::GetBattleGroundBracketIdFromLevel(BattleGroundType
     return BattleGroundBracketId(bracket_id);
 }
 
-float Player::GetReputationPriceDiscount(Creature const* pCreature, bool taxi) const
+// clientPrice: the client calculates the shown price itself (flights and repairs), so its rule has to be used
+float Player::GetReputationPriceDiscount(Creature const* pCreature, bool clientPrice) const
 {
     uint32 factionId = pCreature->GetFactionId();
     if (!factionId)
@@ -19556,6 +19565,19 @@ float Player::GetReputationPriceDiscount(Creature const* pCreature, bool taxi) c
     ReputationRank rank = GetReputationRank(factionId);
     if (rank >= REP_HONORED)
         mod -= 0.1f;
+
+    if (clientPrice)
+    {
+        if (pCreature->IsPvP())
+        {
+            int8 const honorRank = m_honorMgr.GetRank().visualRank;
+            if (honorRank >= 2)
+                mod -= 0.05f;
+            if (honorRank >= 4)
+                mod -= 0.05f;
+        }
+        return mod;
+    }
 
     switch (factionId)
     {
@@ -19573,15 +19595,8 @@ float Player::GetReputationPriceDiscount(Creature const* pCreature, bool taxi) c
         case 729: // Frostwolf Clan
         {
             // honor rank >= 3
-            if (!taxi && m_honorMgr.GetRank().visualRank >= 3)
+            if (m_honorMgr.GetRank().visualRank >= 3)
                 mod -= 0.1f;
-
-            if (taxi && m_honorMgr.GetRank().visualRank >= 2)
-            {
-                mod -= 0.05f;
-                if (m_honorMgr.GetRank().visualRank >= 4)
-                    mod -= 0.05f;
-            }
             break;
         }
     }
