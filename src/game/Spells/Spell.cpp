@@ -3511,8 +3511,10 @@ SpellCastResult Spell::prepare(Aura* triggeredByAura, uint32 chance)
 
 void Spell::cancel()
 {
-    if (m_spellState == SPELL_STATE_FINISHED)
+    if (m_spellState == SPELL_STATE_FINISHED || m_isBeingCancelled)
         return;
+
+    m_isBeingCancelled = true;
 
     // channeled spells don't display interrupted message even if they are interrupted, possible other cases with no "Interrupted" message
     bool sendInterrupt = !(m_channeled && m_spellState != SPELL_STATE_PREPARING);
@@ -3587,6 +3589,8 @@ void Spell::cancel()
     m_caster->RemoveDynObject(m_spellInfo->Id);
     if (m_casterUnit)
         m_casterUnit->RemoveGameObject(m_spellInfo->Id, true);
+
+    m_isBeingCancelled = false;
 }
 
 void Spell::cast(bool skipCheck)
@@ -5060,6 +5064,12 @@ void Spell::TakePower()
     if (m_spellInfo->powerType == POWER_HEALTH)
     {
         m_casterUnit->ModifyHealth(-(int32)m_powerCost);
+
+        if (m_casterUnit->GetHealth() < m_casterUnit->GetInvincibilityHpThreshold())
+            m_casterUnit->SetHealth(m_casterUnit->GetInvincibilityHpThreshold());
+        else if (!m_casterUnit->GetHealth() && m_casterUnit->IsAlive())
+            m_casterUnit->SetDeathState(JUST_DIED);
+
         return;
     }
 
@@ -6909,8 +6919,13 @@ SpellCastResult Spell::CheckRange(bool strict)
                 {
                     if (Player* modOwner = m_casterUnit->GetSpellModOwner())
                     {
-                        float base = ATTACK_DISTANCE;
-                        range_mod += modOwner->ApplySpellMod(m_spellInfo->Id, SPELLMOD_RANGE, base, this);
+                        float max_range = ATTACK_DISTANCE;
+
+                        // The client applies a percentage to the range with both combat reaches
+                        float const reach = m_casterUnit->GetCombatReach() + target->GetCombatReach();
+                        max_range += reach;
+                        range_mod += modOwner->ApplySpellMod(m_spellInfo->Id, SPELLMOD_RANGE, max_range, this);
+                        max_range -= reach;
                     }
                 }
 
@@ -6931,7 +6946,13 @@ SpellCastResult Spell::CheckRange(bool strict)
     if (m_casterUnit)
     {
         if (Player* modOwner = m_casterUnit->GetSpellModOwner())
+        {
+            // The client applies a percentage to the range with both combat reaches
+            float const reach = target && target != m_casterUnit ? m_casterUnit->GetCombatReach() + target->GetCombatReach() : 0.0f;
+            max_range += reach;
             modOwner->ApplySpellMod(m_spellInfo->Id, SPELLMOD_RANGE, max_range, this);
+            max_range -= reach;
+        }
     }
 
     max_range += range_mod;
@@ -6958,7 +6979,7 @@ SpellCastResult Spell::CheckRange(bool strict)
     }
 
     // TODO verify that such spells really use bounding radius
-    if (m_targets.m_targetMask == TARGET_FLAG_DEST_LOCATION && m_targets.m_destX != 0 && m_targets.m_destY != 0 && m_targets.m_destZ != 0)
+    if ((m_targets.m_targetMask & TARGET_FLAG_DEST_LOCATION) && m_targets.m_destX != 0 && m_targets.m_destY != 0 && m_targets.m_destZ != 0)
     {
         if (!m_caster->IsWithinDist3d(m_targets.m_destX, m_targets.m_destY, m_targets.m_destZ, max_range))
             return SPELL_FAILED_OUT_OF_RANGE;

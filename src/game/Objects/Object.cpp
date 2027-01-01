@@ -312,9 +312,14 @@ static void WriteUnitMovement(Object const* object, ByteBuffer& data)
 {
     WorldObject const* wobject = object->ToWorldObject();
     MovementInfo m = wobject ? wobject->m_movementInfo : MovementInfo();
+
+    // The client takes this time as the one of its own clock and places all later moves of the unit by it.
+    // A time in the future makes it play them too late, while an old timestamp delays them by up to a second.
+    if (!m.ctime || !m.HasMovementFlag(MOVEFLAG_MASK_MOVING))
+        m.UpdateTime(WorldTimer::getMSTime());
+
     if (!m.ctime)
     {
-        m.stime = WorldTimer::getMSTime() + 1000;
         if (object->GetObjectGuid().IsTransport() || object->GetObjectGuid().IsMOTransport())
         {
             GameObject const* go = static_cast<GameObject const*>(object);
@@ -2310,24 +2315,21 @@ void WorldObject::SendObjectMessageToSet(WorldPacket* data, bool self, WorldObje
 
 void WorldObject::SendMovementMessageToSet(std::unique_ptr<ServerPacket const> packet, bool self, WorldObject const* except)
 {
-    WorldPacket binaryPacket;
-    packet->WritePacket(binaryPacket);
-    SendMovementMessageToSet(std::move(binaryPacket), self, except);
-}
-
-void WorldObject::SendMovementMessageToSet(WorldPacket data, bool self, WorldObject const* except)
-{
     if (self && !except && IsPlayer())
-        static_cast<Player*>(this)->GetCheatData()->LogMovementPacket(false, data);
+        static_cast<Player*>(this)->GetCheatData()->LogMovementPacket(*packet);
 
     if (!IsPlayer() || !sWorld.GetBroadcaster()->IsEnabled())
-        SendObjectMessageToSetImpl<ObjectViewersMovementDeliverer>(&data, true, except);
+    {
+        WorldPacket binaryPacket;
+        packet->WritePacket(binaryPacket);
+        SendObjectMessageToSetImpl<ObjectViewersMovementDeliverer>(&binaryPacket, true, except);
+    }
     else
     {
         auto player_broadcast = ToPlayer()->m_broadcaster;
 
         if (player_broadcast)
-            player_broadcast->QueuePacket(std::move(data), self, except ? except->GetObjectGuid() : ObjectGuid());
+            player_broadcast->QueuePacket(std::move(packet), self, except ? except->GetObjectGuid() : ObjectGuid());
     }
 }
 
@@ -2434,6 +2436,7 @@ void WorldObject::AddObjectToRemoveList()
 
 uint32 Map::GetSummonLimitForObject(uint64 guid) const
 {
+    std::lock_guard<std::mutex> lock(m_summonCountLock);
     const auto itr = m_mCreatureSummonLimit.find(guid);
     if (itr != m_mCreatureSummonLimit.end())
         return itr->second;
@@ -2450,6 +2453,7 @@ uint32 WorldObject::GetCreatureSummonLimit() const
 
 void Map::SetSummonLimitForObject(uint64 guid, uint32 limit)
 {
+    std::lock_guard<std::mutex> lock(m_summonCountLock);
     m_mCreatureSummonLimit[guid] = limit;
 }
 
@@ -2463,6 +2467,7 @@ void WorldObject::SetCreatureSummonLimit(uint32 limit)
 
 uint32 Map::GetSummonCountForObject(uint64 guid) const
 {
+    std::lock_guard<std::mutex> lock(m_summonCountLock);
     const auto itr = m_mCreatureSummonCount.find(guid);
     if (itr != m_mCreatureSummonCount.end())
         return itr->second;
@@ -2480,6 +2485,7 @@ uint32 WorldObject::GetCreatureSummonCount() const
 
 void Map::DecrementSummonCountForObject(uint64 guid)
 {
+    std::lock_guard<std::mutex> lock(m_summonCountLock);
     auto itr = m_mCreatureSummonCount.find(guid);
     if (itr != m_mCreatureSummonCount.end())
         if (itr->second != 0)
@@ -2502,6 +2508,7 @@ void WorldObject::DecrementSummonCounter()
 
 void Map::IncrementSummonCountForObject(uint64 guid)
 {
+    std::lock_guard<std::mutex> lock(m_summonCountLock);
     m_mCreatureSummonCount[guid]++;
 }
 

@@ -361,6 +361,7 @@ class Map : public GridRefManager<NGridType>
         virtual void Update(uint32);
         void UpdateSessionsMovementAndSpellsIfNeeded();
         void ProcessSessionPackets(PacketProcessing type);
+        void FlushMovementPackets();
 
         void MessageBroadcast(Player const*, WorldPacket*, bool to_self);
         void MessageBroadcast(WorldObject const*, WorldPacket*);
@@ -765,6 +766,9 @@ class Map : public GridRefManager<NGridType>
         WeatherSystem* m_weatherSystem;
 
         // Creature summon limit
+        // Continent cells are updated in parallel (UpdateActiveCellsAsynch), so summons on
+        // different cell threads hit these map-wide containers concurrently.
+        mutable std::mutex m_summonCountLock;
         std::unordered_map<uint64, uint32> m_mCreatureSummonLimit;
         std::unordered_map<uint64, uint32> m_mCreatureSummonCount;
 

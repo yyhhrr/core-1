@@ -9954,7 +9954,6 @@ bool Unit::NearTeleportTo(float x, float y, float z, float orientation, uint32 t
 
     MovementPacketSender::SendTeleportToObservers(this, x, y, z, orientation);
     GetMap()->CreatureRelocation((Creature*)this, x, y, z, orientation);
-    MovementPacketSender::SendTeleportToObservers(this, x, y, z, orientation);
 
     // finished relocation, movegen can different from top before creature relocation,
     // but apply Reset expected to be safe in any case
@@ -10493,8 +10492,9 @@ bool Unit::GetRandomAttackPoint(Unit const* attacker, float &x, float &y, float 
             nav |= NAV_MAGMA | NAV_SLIME;
 
         // Try mmaps. On fail, use target position (but should not fail)
-        if (GetMap()->GetWalkHitPosition(GetTransport(), initialPos.x, initialPos.y, initialPos.z, x, y, z, nav))
-            return true;
+        if (!GetMap()->GetWalkHitPosition(GetTransport(), initialPos.x, initialPos.y, initialPos.z, x, y, z, nav))
+            GetPosition(x, y, z);
+        return true;
     }
 
     GetPosition(x, y, z);
